@@ -1,0 +1,17 @@
+{
+  "name": "ytm-jam",
+  "version": "1.0.0",
+  "private": true,
+  "license": "MIT",
+  "description": "Collaborative, synchronized YouTube Music listening PWA",
+  "scripts": {
+    "dev": "pnpm --parallel --filter \"@ytm-jam/*\" dev",
+    "build": "pnpm --filter @ytm-jam/shared build && pnpm --filter @ytm-jam/server build && pnpm --filter @ytm-jam/client build",
+    "typecheck": "pnpm --filter @ytm-jam/shared typecheck && pnpm --filter @ytm-jam/server typecheck && pnpm --filter @ytm-jam/client typecheck",
+    "start": "pnpm --filter @ytm-jam/server start"
+  },
+  "engines": {
+    "node": ">=20.0.0",
+    "pnpm": ">=9.0.0"
+  }
+}
