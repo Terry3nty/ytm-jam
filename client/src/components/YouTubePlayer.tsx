@@ -178,6 +178,40 @@ export function YouTubePlayer({
     }
   }, [roomState, clockOffsetMs, playerReady]);
 
+  useEffect(() => {
+    if (!playerReady) return;
+
+    const handleVisibilityChange = () => {
+      const state = roomStateRef.current;
+      const player = playerRef.current;
+      if (
+        document.visibilityState !== 'visible' ||
+        !player ||
+        !state.videoId ||
+        !state.isPlaying
+      ) {
+        return;
+      }
+
+      const expectedSec = computeExpectedPositionMs(state, clockOffsetMs) / 1000;
+      player.seekTo(expectedSec, true);
+      player.playVideo();
+      window.setTimeout(() => {
+        const playerState = player.getPlayerState?.();
+        if (
+          roomStateRef.current.isPlaying &&
+          playerState !== window.YT?.PlayerState.PLAYING &&
+          playerState !== window.YT?.PlayerState.BUFFERING
+        ) {
+          setNeedsGesture(true);
+        }
+      }, 600);
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => document.removeEventListener('visibilitychange', handleVisibilityChange);
+  }, [playerReady, clockOffsetMs]);
+
   // Periodic drift check & progress bar update
   useEffect(() => {
     if (!playerReady) return;
@@ -215,6 +249,10 @@ export function YouTubePlayer({
     setNeedsGesture(false);
   };
 
+  const needsLocalPlaybackGesture = Boolean(
+    needsGesture && roomState.videoId && roomState.isPlaying
+  );
+
   const formatTime = (sec: number) => {
     const s = Math.max(0, Math.floor(sec));
     const m = Math.floor(s / 60);
@@ -237,17 +275,6 @@ export function YouTubePlayer({
           </div>
         )}
 
-        {needsGesture && roomState.videoId && roomState.isPlaying && (
-          <div className="absolute inset-0 flex items-center justify-center bg-zinc-950/80 backdrop-blur-sm">
-            <button
-              onClick={handleUnlockAudio}
-              className="flex items-center gap-2 rounded-full bg-rose-600 px-6 py-3 text-sm font-semibold text-white shadow-lg hover:bg-rose-500 active:scale-95 transition"
-            >
-              <Play className="h-4 w-4 fill-current" />
-              Tap to Sync &amp; Play
-            </button>
-          </div>
-        )}
       </div>
 
       <div className="p-4 space-y-3">
@@ -293,19 +320,41 @@ export function YouTubePlayer({
             </button>
 
             <button
-              disabled={!canControl || !roomState.videoId}
+              disabled={
+                !roomState.videoId ||
+                (!canControl && !needsLocalPlaybackGesture)
+              }
               onClick={() => {
+                if (needsLocalPlaybackGesture) {
+                  handleUnlockAudio();
+                  return;
+                }
                 const currentMs = (playerRef.current?.getCurrentTime?.() ?? 0) * 1000;
                 if (roomState.isPlaying) {
                   onPause(currentMs);
                 } else {
+                  playerRef.current?.seekTo(currentMs / 1000, true);
+                  playerRef.current?.playVideo();
                   onPlay(currentMs);
                 }
               }}
               className="flex h-10 w-10 items-center justify-center rounded-full bg-rose-600 text-white hover:bg-rose-500 disabled:opacity-40 disabled:cursor-not-allowed transition"
-              aria-label={roomState.isPlaying ? 'Pause' : 'Play'}
+              aria-label={
+                needsLocalPlaybackGesture
+                  ? 'Resume playback on this device'
+                  : roomState.isPlaying
+                    ? 'Pause'
+                    : 'Play'
+              }
+              title={
+                needsLocalPlaybackGesture
+                  ? 'Resume playback on this device'
+                  : roomState.isPlaying
+                    ? 'Pause'
+                    : 'Play'
+              }
             >
-              {roomState.isPlaying ? (
+              {roomState.isPlaying && !needsLocalPlaybackGesture ? (
                 <Pause className="h-4 w-4 fill-current" />
               ) : (
                 <Play className="h-4 w-4 fill-current ml-0.5" />

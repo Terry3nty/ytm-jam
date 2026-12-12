@@ -120,7 +120,7 @@ Render's Free Web Services spin down after 15 minutes without inbound traffic an
 
 Vite listens on the host network, so devices on the same LAN can reach the development client. With Windows and WSL2, you may need to forward ports from Windows to WSL2 or use a tunnel. Add the exact frontend origin to `CORS_ORIGINS` for the Node API. For Cloudflare Worker testing from another device, run Wrangler with `FRONTEND_ORIGIN` set to the frontend's exact LAN origin.
 
-Mobile browsers may block unmuted autoplay until the listener interacts with the page. Use **Tap to Sync & Play** when prompted.
+Mobile browsers may block unmuted autoplay. YTM Jam attempts to start playback and keeps recovery on the player controls if the browser requires a user gesture.
 
 ## License
 
