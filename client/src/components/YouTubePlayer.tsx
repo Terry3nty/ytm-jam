@@ -61,6 +61,8 @@ export function YouTubePlayer({
   const currentVideoIdRef = useRef<string | null>(null);
   const roomStateRef = useRef(roomState);
   roomStateRef.current = roomState;
+  const clockOffsetMsRef = useRef(clockOffsetMs);
+  clockOffsetMsRef.current = clockOffsetMs;
 
   const [playerReady, setPlayerReady] = useState(false);
   const [needsGesture, setNeedsGesture] = useState(false);
@@ -111,7 +113,7 @@ export function YouTubePlayer({
             } else if (event.data === window.YT.PlayerState.BUFFERING) {
               setPlaybackStatus('loading');
             } else if (event.data === window.YT.PlayerState.PAUSED) {
-              setPlaybackStatus(roomStateRef.current.isPlaying ? 'starting' : 'paused');
+              setPlaybackStatus('paused');
             } else if (event.data === window.YT.PlayerState.CUED) {
               setPlaybackStatus('paused');
             } else if (event.data === window.YT.PlayerState.UNSTARTED) {
@@ -229,6 +231,39 @@ export function YouTubePlayer({
     return () => document.removeEventListener('visibilitychange', handleVisibilityChange);
   }, [playerReady, clockOffsetMs]);
 
+  useEffect(() => {
+    const mediaSession = navigator.mediaSession;
+    if (!playerReady || !mediaSession) return;
+
+    const resumeFromSharedPosition = () => {
+      const state = roomStateRef.current;
+      const player = playerRef.current;
+      if (!player || !state.videoId || !state.isPlaying) return;
+
+      const expectedSec =
+        computeExpectedPositionMs(state, clockOffsetMsRef.current) / 1000;
+      player.seekTo(expectedSec, true);
+      player.playVideo();
+      setNeedsGesture(false);
+      setPlaybackStatus('starting');
+      setPlaybackErrorCode(null);
+    };
+
+    mediaSession.setActionHandler('play', resumeFromSharedPosition);
+    return () => mediaSession.setActionHandler('play', null);
+  }, [playerReady]);
+
+  useEffect(() => {
+    const mediaSession = navigator.mediaSession;
+    if (!mediaSession) return;
+
+    mediaSession.playbackState = !roomState.videoId
+      ? 'none'
+      : playbackStatus === 'playing'
+        ? 'playing'
+        : 'paused';
+  }, [playbackStatus, roomState.videoId]);
+
   // Periodic drift check & progress bar update
   useEffect(() => {
     if (!playerReady) return;
@@ -281,6 +316,8 @@ export function YouTubePlayer({
           ? 'Starting at the shared position...'
           : playbackStatus === 'playing'
             ? 'Playing here and synced to the room.'
+            : playbackStatus === 'paused' && roomState.isPlaying
+              ? 'Paused on this device. Use the lock-screen Play button to resync.'
             : roomState.isPlaying
               ? 'Waiting for playback on this device...'
               : 'Paused';
