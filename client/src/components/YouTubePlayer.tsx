@@ -79,7 +79,7 @@ export function YouTubePlayer({
         width: '100%',
         height: '100%',
         playerVars: {
-          autoplay: 0,
+          autoplay: 1,
           controls: 0,
           disablekb: 1,
           modestbranding: 1,
@@ -104,6 +104,11 @@ export function YouTubePlayer({
             }
           },
           onError: () => {
+            if (mounted && roomStateRef.current.isPlaying) {
+              setNeedsGesture(true);
+            }
+          },
+          onAutoplayBlocked: () => {
             if (mounted && roomStateRef.current.isPlaying) {
               setNeedsGesture(true);
             }
