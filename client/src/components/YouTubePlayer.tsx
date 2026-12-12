@@ -12,6 +12,8 @@ declare global {
 
 const DRIFT_THRESHOLD_MS = 380;
 
+type LocalPlaybackStatus = 'idle' | 'loading' | 'starting' | 'playing' | 'paused' | 'error';
+
 interface YouTubePlayerProps {
   roomState: RoomState;
   clockOffsetMs: number;
@@ -62,6 +64,8 @@ export function YouTubePlayer({
 
   const [playerReady, setPlayerReady] = useState(false);
   const [needsGesture, setNeedsGesture] = useState(false);
+  const [playbackStatus, setPlaybackStatus] = useState<LocalPlaybackStatus>('idle');
+  const [playbackErrorCode, setPlaybackErrorCode] = useState<number | null>(null);
   const [localTimeSec, setLocalTimeSec] = useState(0);
   const [durationSec, setDurationSec] = useState(0);
 
@@ -90,27 +94,44 @@ export function YouTubePlayer({
           onReady: () => {
             if (!mounted) return;
             setPlayerReady(true);
+            setPlaybackStatus(
+              roomStateRef.current.videoId
+                ? roomStateRef.current.isPlaying ? 'loading' : 'paused'
+                : 'idle'
+            );
           },
           onStateChange: (event) => {
             if (!mounted || !window.YT) return;
             if (event.data === window.YT.PlayerState.PLAYING) {
+              setPlaybackStatus('playing');
               setNeedsGesture(false);
+              setPlaybackErrorCode(null);
               const dur = playerRef.current?.getDuration() ?? 0;
               if (dur > 0) setDurationSec(dur);
+            } else if (event.data === window.YT.PlayerState.BUFFERING) {
+              setPlaybackStatus('loading');
+            } else if (event.data === window.YT.PlayerState.PAUSED) {
+              setPlaybackStatus(roomStateRef.current.isPlaying ? 'starting' : 'paused');
+            } else if (event.data === window.YT.PlayerState.CUED) {
+              setPlaybackStatus('paused');
+            } else if (event.data === window.YT.PlayerState.UNSTARTED) {
+              setPlaybackStatus(roomStateRef.current.isPlaying ? 'loading' : 'idle');
             }
             if (event.data === window.YT.PlayerState.ENDED) {
               const vid = currentVideoIdRef.current;
               if (vid) onEnded(vid);
             }
           },
-          onError: () => {
-            if (mounted && roomStateRef.current.isPlaying) {
-              setNeedsGesture(true);
-            }
+          onError: (event) => {
+            if (!mounted) return;
+            setNeedsGesture(false);
+            setPlaybackErrorCode(event.data);
+            setPlaybackStatus('error');
           },
           onAutoplayBlocked: () => {
             if (mounted && roomStateRef.current.isPlaying) {
               setNeedsGesture(true);
+              setPlaybackStatus('starting');
             }
           },
         },
@@ -135,6 +156,9 @@ export function YouTubePlayer({
         player.stopVideo();
         currentVideoIdRef.current = null;
       }
+      setNeedsGesture(false);
+      setPlaybackErrorCode(null);
+      setPlaybackStatus('idle');
       setLocalTimeSec(0);
       setDurationSec(0);
       return;
@@ -145,6 +169,9 @@ export function YouTubePlayer({
 
     if (currentVideoIdRef.current !== targetVideoId) {
       currentVideoIdRef.current = targetVideoId;
+      setNeedsGesture(false);
+      setPlaybackErrorCode(null);
+      setPlaybackStatus(roomState.isPlaying ? 'loading' : 'paused');
       if (roomState.isPlaying) {
         player.loadVideoById({ videoId: targetVideoId, startSeconds: expectedSec });
       } else {
@@ -164,24 +191,18 @@ export function YouTubePlayer({
     }
 
     if (roomState.isPlaying) {
-      if (ytState !== window.YT?.PlayerState.PLAYING && ytState !== window.YT?.PlayerState.BUFFERING) {
+      if (
+        !needsGesture &&
+        ytState !== window.YT?.PlayerState.PLAYING &&
+        ytState !== window.YT?.PlayerState.BUFFERING
+      ) {
+        setPlaybackStatus('starting');
         player.playVideo();
-        // On mobile browsers, playVideo() without user gesture may stay unstarted/paused
-        setTimeout(() => {
-          const nextState = player.getPlayerState?.();
-          if (
-            roomStateRef.current.isPlaying &&
-            nextState !== window.YT?.PlayerState.PLAYING &&
-            nextState !== window.YT?.PlayerState.BUFFERING
-          ) {
-            setNeedsGesture(true);
-          }
-        }, 600);
       }
     } else if (ytState === window.YT?.PlayerState.PLAYING) {
       player.pauseVideo();
     }
-  }, [roomState, clockOffsetMs, playerReady]);
+  }, [roomState, clockOffsetMs, playerReady, needsGesture]);
 
   useEffect(() => {
     if (!playerReady) return;
@@ -201,16 +222,7 @@ export function YouTubePlayer({
       const expectedSec = computeExpectedPositionMs(state, clockOffsetMs) / 1000;
       player.seekTo(expectedSec, true);
       player.playVideo();
-      window.setTimeout(() => {
-        const playerState = player.getPlayerState?.();
-        if (
-          roomStateRef.current.isPlaying &&
-          playerState !== window.YT?.PlayerState.PLAYING &&
-          playerState !== window.YT?.PlayerState.BUFFERING
-        ) {
-          setNeedsGesture(true);
-        }
-      }, 600);
+      setPlaybackStatus('starting');
     };
 
     document.addEventListener('visibilitychange', handleVisibilityChange);
@@ -232,7 +244,7 @@ export function YouTubePlayer({
       const ytState = player.getPlayerState?.();
       if (
         roomStateRef.current.isPlaying &&
-        ytState !== window.YT?.PlayerState.BUFFERING
+        ytState === window.YT?.PlayerState.PLAYING
       ) {
         const expectedMs = computeExpectedPositionMs(roomStateRef.current, clockOffsetMs);
         const driftMs = Math.abs(currentSec * 1000 - expectedMs);
@@ -252,11 +264,33 @@ export function YouTubePlayer({
     player.seekTo(expectedSec, true);
     player.playVideo();
     setNeedsGesture(false);
+    setPlaybackStatus('starting');
+    setPlaybackErrorCode(null);
   };
 
   const needsLocalPlaybackGesture = Boolean(
     needsGesture && roomState.videoId && roomState.isPlaying
   );
+  const localPlaybackMessage = needsLocalPlaybackGesture
+    ? 'Playback is blocked on this device. Tap Play to start at the shared position.'
+    : playbackErrorCode !== null
+      ? `YouTube could not play this video here (error ${playbackErrorCode}).`
+      : playbackStatus === 'loading'
+        ? 'Loading YouTube on this device...'
+        : playbackStatus === 'starting'
+          ? 'Starting at the shared position...'
+          : playbackStatus === 'playing'
+            ? 'Playing here and synced to the room.'
+            : roomState.isPlaying
+              ? 'Waiting for playback on this device...'
+              : 'Paused';
+  const localPlaybackMessageClass = needsLocalPlaybackGesture
+    ? 'text-amber-300'
+    : playbackErrorCode !== null
+      ? 'text-rose-300'
+      : playbackStatus === 'playing'
+        ? 'text-emerald-400'
+        : 'text-zinc-400';
 
   const formatTime = (sec: number) => {
     const s = Math.max(0, Math.floor(sec));
@@ -308,6 +342,15 @@ export function YouTubePlayer({
         <div className="flex items-center justify-between">
           <div className="text-xs text-zinc-400">
             {canControl ? 'Playback controls enabled' : 'Host controls playback'}
+            {roomState.videoId && (
+              <p
+                className={`mt-1 ${localPlaybackMessageClass}`}
+                role="status"
+                aria-live="polite"
+              >
+                {localPlaybackMessage}
+              </p>
+            )}
           </div>
 
           <div className="flex items-center gap-2">
@@ -346,14 +389,14 @@ export function YouTubePlayer({
               className="flex h-10 w-10 items-center justify-center rounded-full bg-rose-600 text-white hover:bg-rose-500 disabled:opacity-40 disabled:cursor-not-allowed transition"
               aria-label={
                 needsLocalPlaybackGesture
-                  ? 'Resume playback on this device'
+                  ? 'Play at the shared position on this device'
                   : roomState.isPlaying
                     ? 'Pause'
                     : 'Play'
               }
               title={
                 needsLocalPlaybackGesture
-                  ? 'Resume playback on this device'
+                  ? 'Play at the shared position on this device'
                   : roomState.isPlaying
                     ? 'Pause'
                     : 'Play'
