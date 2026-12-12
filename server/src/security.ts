@@ -1,17 +1,7 @@
 import crypto from 'node:crypto';
 import { config } from './config.js';
 
-export const LIMITS = {
-  MAX_ROOMS: 500,
-  MAX_PEERS_PER_ROOM: 50,
-  MAX_QUEUE_SIZE: 100,
-  MAX_DISPLAY_NAME_LENGTH: 32,
-  MAX_TRACK_TITLE_LENGTH: 160,
-  SOCKET_EVENTS_PER_WINDOW: 30,
-  SOCKET_WINDOW_MS: 10_000,
-  IP_CONNECTIONS_PER_WINDOW: 40,
-  IP_WINDOW_MS: 60_000,
-} as const;
+export { LIMITS } from '@ytm-jam/shared';
 
 export class SlidingWindowLimiter {
   private readonly hits = new Map<string, number[]>();

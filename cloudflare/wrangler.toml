@@ -1,0 +1,15 @@
+name = "ytm-jam-api"
+main = "src/index.ts"
+compatibility_date = "2026-12-12"
+workers_dev = true
+
+[vars]
+FRONTEND_ORIGIN = "https://ytmjam.netlify.app"
+
+[[durable_objects.bindings]]
+name = "ROOMS"
+class_name = "RoomDurableObject"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["RoomDurableObject"]

@@ -3,6 +3,7 @@ import { ArrowLeft, Check, Copy, Crown, LogOut, Music2, Radio, Shield, Users } f
 import { isValidRoomId, type RoomState } from '@ytm-jam/shared';
 import { createJamSocket, type JamSocket } from './lib/socket';
 import { measureClockOffset } from './lib/clockSync';
+import { apiUrl } from './lib/api';
 import { YouTubePlayer } from './components/YouTubePlayer';
 import { QueuePanel } from './components/QueuePanel';
 import { MusicPicker } from './components/MusicPicker';
@@ -40,7 +41,7 @@ export function App() {
   const [connectionError, setConnectionError] = useState<string | null>(null);
 
   useEffect(() => {
-    fetch('/api/auth/status', { credentials: 'include' })
+    fetch(apiUrl('/api/auth/status'), { credentials: 'include' })
       .then((r) => r.json())
       .then((data: { oauthConfigured: boolean; authenticated: boolean }) => {
         setOauthConfigured(data.oauthConfigured);
@@ -70,7 +71,7 @@ export function App() {
       return;
     }
 
-    const socket = createJamSocket();
+    const socket = createJamSocket(roomId);
     socketRef.current = socket;
     setConnectionError(null);
 
@@ -171,7 +172,7 @@ export function App() {
   };
 
   const handleLogout = async () => {
-    await fetch('/api/auth/logout', { method: 'POST', credentials: 'include' });
+    await fetch(apiUrl('/api/auth/logout'), { method: 'POST', credentials: 'include' });
     setAuthenticated(false);
   };
 

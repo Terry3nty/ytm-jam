@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Download, LogOut, Music2 } from 'lucide-react';
+import { apiUrl } from '../lib/api';
 
 interface PlaylistSummary {
   id: string;
@@ -28,7 +29,7 @@ export function PlaylistImporter({
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
 
   useEffect(() => {
-    fetch('/api/auth/status', { credentials: 'include' })
+    fetch(apiUrl('/api/auth/status'), { credentials: 'include' })
       .then((r) => r.json())
       .then((data: { oauthConfigured: boolean; authenticated: boolean }) => {
         setOauthConfigured(data.oauthConfigured);
@@ -43,7 +44,7 @@ export function PlaylistImporter({
       return;
     }
     setLoading(true);
-    fetch('/api/youtube/playlists', { credentials: 'include' })
+    fetch(apiUrl('/api/youtube/playlists'), { credentials: 'include' })
       .then((r) => (r.ok ? r.json() : Promise.reject()))
       .then((data: { playlists: PlaylistSummary[] }) => {
         setPlaylists(data.playlists ?? []);
@@ -59,7 +60,7 @@ export function PlaylistImporter({
   const handleImport = async (playlistId: string, title: string) => {
     setStatusMsg(`Importing "${title}"...`);
     try {
-      const res = await fetch(`/api/youtube/playlists/${playlistId}/items`, {
+      const res = await fetch(apiUrl(`/api/youtube/playlists/${playlistId}/items`), {
         credentials: 'include',
       });
       if (!res.ok) {
@@ -85,7 +86,7 @@ export function PlaylistImporter({
   };
 
   const handleLogout = async () => {
-    await fetch('/api/auth/logout', { method: 'POST', credentials: 'include' });
+    await fetch(apiUrl('/api/auth/logout'), { method: 'POST', credentials: 'include' });
     setAuthenticated(false);
     setPlaylists([]);
     setStatusMsg(null);
@@ -111,7 +112,7 @@ export function PlaylistImporter({
           </button>
         ) : (
           <a
-            href={`/api/auth/google?returnTo=${encodeURIComponent(`/jam/${roomId}`)}`}
+            href={apiUrl(`/api/auth/google?returnTo=${encodeURIComponent(`/jam/${roomId}`)}`)}
             className="rounded-lg bg-zinc-800 px-3 py-1.5 text-xs font-medium text-zinc-100 hover:bg-zinc-700 transition"
           >
             Connect Google

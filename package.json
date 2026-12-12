@@ -5,10 +5,13 @@
   "license": "MIT",
   "description": "Collaborative, synchronized YouTube Music listening PWA",
   "scripts": {
-    "dev": "pnpm --parallel --filter \"@ytm-jam/*\" dev",
+    "dev": "pnpm --filter @ytm-jam/shared build && pnpm --parallel --filter \"@ytm-jam/*\" dev",
     "build": "pnpm --filter @ytm-jam/shared build && pnpm --filter @ytm-jam/server build && pnpm --filter @ytm-jam/client build",
-    "typecheck": "pnpm --filter @ytm-jam/shared typecheck && pnpm --filter @ytm-jam/server typecheck && pnpm --filter @ytm-jam/client typecheck",
-    "start": "pnpm --filter @ytm-jam/server start"
+    "typecheck": "pnpm --filter @ytm-jam/shared typecheck && pnpm --filter @ytm-jam/server typecheck && pnpm --filter @ytm-jam/client typecheck && pnpm --filter @ytm-jam/cloudflare typecheck",
+    "start": "pnpm --filter @ytm-jam/server start",
+    "cf:dev": "pnpm --filter @ytm-jam/shared build && pnpm --filter @ytm-jam/cloudflare dev",
+    "cf:deploy": "pnpm --filter @ytm-jam/shared build && pnpm --filter @ytm-jam/cloudflare deploy",
+    "cf:check": "pnpm --filter @ytm-jam/shared build && pnpm --filter @ytm-jam/cloudflare check"
   },
   "engines": {
     "node": ">=20.0.0",

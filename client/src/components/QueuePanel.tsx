@@ -5,6 +5,7 @@ import {
   extractYouTubeVideoId,
   type Track,
 } from '@ytm-jam/shared';
+import { apiUrl } from '../lib/api';
 
 interface QueuePanelProps {
   queue: Track[];
@@ -41,7 +42,7 @@ export function QueuePanel({
     if (playlistId && (!videoId || trimmed.includes('/playlist'))) {
       setSubmitting(true);
       try {
-        const res = await fetch(`/api/youtube/playlists/${playlistId}/items`, {
+        const res = await fetch(apiUrl(`/api/youtube/playlists/${playlistId}/items`), {
           credentials: 'include',
         });
         if (res.status === 401) {

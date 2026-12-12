@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { Disc3, Heart, ListMusic, Plus, Search, Sparkles } from 'lucide-react';
+import { apiUrl } from '../lib/api';
 
 interface TrackItem {
   videoId: string;
@@ -45,10 +46,10 @@ export function MusicPicker({
     if (!authenticated) return;
     setLoading(true);
     Promise.all([
-      fetch('/api/youtube/liked', { credentials: 'include' }).then((r) =>
+      fetch(apiUrl('/api/youtube/liked'), { credentials: 'include' }).then((r) =>
         r.ok ? r.json() : { tracks: [] }
       ),
-      fetch('/api/youtube/playlists', { credentials: 'include' }).then((r) =>
+      fetch(apiUrl('/api/youtube/playlists'), { credentials: 'include' }).then((r) =>
         r.ok ? r.json() : { playlists: [] }
       ),
     ])
@@ -74,7 +75,7 @@ export function MusicPicker({
           Sign in with Google to browse your liked music, playlists, and search songs directly.
         </p>
         <a
-          href={`/api/auth/google?returnTo=${encodeURIComponent(`/jam/${roomId}`)}`}
+          href={apiUrl(`/api/auth/google?returnTo=${encodeURIComponent(`/jam/${roomId}`)}`)}
           className="inline-flex items-center gap-2 rounded-xl bg-rose-600 px-4 py-2 text-xs font-semibold text-white hover:bg-rose-500 transition"
         >
           Connect YouTube Account
@@ -87,7 +88,7 @@ export function MusicPicker({
     setSelectedPlaylist(pl);
     setLoading(true);
     try {
-      const res = await fetch(`/api/youtube/playlists/${pl.id}/items`, {
+      const res = await fetch(apiUrl(`/api/youtube/playlists/${pl.id}/items`), {
         credentials: 'include',
       });
       const data = res.ok ? await res.json() : { tracks: [] };
@@ -103,7 +104,7 @@ export function MusicPicker({
     setLoading(true);
     try {
       const res = await fetch(
-        `/api/youtube/search?q=${encodeURIComponent(searchQuery.trim())}`,
+        apiUrl(`/api/youtube/search?q=${encodeURIComponent(searchQuery.trim())}`),
         { credentials: 'include' }
       );
       const data = res.ok ? await res.json() : { tracks: [] };

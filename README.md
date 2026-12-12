@@ -35,7 +35,7 @@ Set a unique `SESSION_SECRET` in `.env`, then start the app:
 pnpm dev
 ```
 
-The Vite client runs at `http://localhost:5173` and the API/socket server at `http://localhost:3001`.
+The Vite client runs at `http://localhost:5173`, the Node API at `http://localhost:3001`, and the Cloudflare-compatible WebSocket backend at `http://localhost:8787`.
 
 Useful checks:
 
@@ -73,21 +73,52 @@ The OAuth access token is held in server memory and expires; users may need to r
 
 ## Deployment
 
-The build produces separate frontend and backend outputs. `pnpm start` starts only the backend; deploy the client build (`client/dist`) to a static web host and run the Node.js backend separately.
+The client is a static site (`client/dist`). The original Node.js/Socket.IO backend is available for self-hosting with `pnpm start`. For Cloudflare, use the Worker and Durable Object backend described below; it uses native WebSockets and is not compatible with the original Socket.IO client/server deployment.
 
-Configure the frontend host or reverse proxy to route `/api` requests and the `/socket.io` WebSocket connection to the backend. In production, set:
+### Cloudflare Workers
 
-- `NODE_ENV=production`
-- A stable, private `SESSION_SECRET`
-- `CORS_ORIGINS` to the frontend origin
-- `CLIENT_ORIGIN` to the frontend origin
-- `GOOGLE_REDIRECT_URI` to the public HTTPS OAuth callback, if using Google sign-in
+The Cloudflare backend uses a Durable Object per room to coordinate playback and queue state. Connected WebSockets can remain connected while a Durable Object hibernates. The Cloudflare deployment currently supports public YouTube playlist imports; Google sign-in, liked videos, and account playlist browsing remain available only on the Node.js backend.
 
-Use HTTPS in production; secure OAuth session cookies are enabled when `NODE_ENV=production`.
+1. Install the project dependencies and build the shared package:
+
+   ```sh
+   pnpm install --frozen-lockfile
+   pnpm --filter @ytm-jam/shared build
+   ```
+
+2. Log in to Cloudflare and set `FRONTEND_ORIGIN` in `cloudflare/wrangler.toml` to the exact public frontend origin (for this deployment, `https://ytmjam.netlify.app`).
+
+   ```sh
+   pnpm --filter @ytm-jam/cloudflare exec wrangler login
+   ```
+
+3. Deploy the Worker and Durable Object:
+
+   ```sh
+   pnpm cf:deploy
+   ```
+
+   The deploy output includes the Worker URL, for example `https://ytm-jam-api.<account>.workers.dev`.
+
+4. In the frontend host's production build environment, set `VITE_API_URL` to that Worker URL, then rebuild and deploy the client. The client build output is `client/dist`.
+
+Cloudflare Free has daily request and Durable Object quotas. Review [Workers pricing](https://developers.cloudflare.com/workers/platform/pricing/) and [Durable Object limits](https://developers.cloudflare.com/durable-objects/platform/limits/). WebSocket clients should reconnect after a deployment or network interruption.
+
+### Legacy Node.js / Socket.IO backend
+
+The Node.js server remains available for older Socket.IO client builds. The current client uses the Cloudflare native WebSocket protocol, so do not point it at this Socket.IO server. For a legacy Render Web Service, use:
+
+- Build command: `pnpm install --frozen-lockfile && pnpm --filter @ytm-jam/shared build && pnpm --filter @ytm-jam/server build`
+- Start command: `pnpm --filter @ytm-jam/server start`
+- Health check path: `/api/health`
+
+Set `NODE_ENV=production`, a private persistent `SESSION_SECRET`, `CORS_ORIGINS` to the frontend origin, and `CLIENT_ORIGIN` to the frontend origin. If using Google sign-in, set `GOOGLE_REDIRECT_URI` to the public HTTPS OAuth callback.
+
+Render's Free Web Services spin down after 15 minutes without inbound traffic and can take about a minute to wake. See Render's [Free instance limits](https://render.com/docs/free).
 
 ## WSL and mobile testing
 
-Vite listens on the host network, so devices on the same LAN can reach the development client. With Windows and WSL2, you may need to forward ports from Windows to WSL2 or use a tunnel. Add the exact frontend origin to `CORS_ORIGINS`.
+Vite listens on the host network, so devices on the same LAN can reach the development client. With Windows and WSL2, you may need to forward ports from Windows to WSL2 or use a tunnel. Add the exact frontend origin to `CORS_ORIGINS` for the Node API. For Cloudflare Worker testing from another device, run Wrangler with `FRONTEND_ORIGIN` set to the frontend's exact LAN origin.
 
 Mobile browsers may block unmuted autoplay until the listener interacts with the page. Use **Tap to Sync & Play** when prompted.
 

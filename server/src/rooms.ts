@@ -1,6 +1,18 @@
-import crypto from 'node:crypto';
 import type { PeerInfo, RoomState, Track } from '@ytm-jam/shared';
-import { LIMITS } from './security.js';
+import { LIMITS } from '@ytm-jam/shared';
+
+export interface PersistedRoom {
+  roomId: string;
+  videoId: string | null;
+  isPlaying: boolean;
+  positionMs: number;
+  updatedAt: number;
+  queue: Track[];
+  allowGuestsToControl: boolean;
+  hostId: string;
+  peers: PeerInfo[];
+  lastTransitionAt: number;
+}
 
 interface InternalRoom {
   roomId: string;
@@ -17,6 +29,35 @@ interface InternalRoom {
 
 export class RoomManager {
   private readonly rooms = new Map<string, InternalRoom>();
+
+  restoreRoom(snapshot: PersistedRoom): void {
+    this.rooms.set(snapshot.roomId, {
+      ...snapshot,
+      peers: new Map(snapshot.peers.map((peer) => [peer.id, peer])),
+    });
+  }
+
+  serializeRoom(roomId: string): PersistedRoom | null {
+    const room = this.rooms.get(roomId);
+    if (!room) return null;
+    return {
+      ...room,
+      peers: Array.from(room.peers.values()),
+    };
+  }
+
+  removeDisconnectedPeers(roomId: string, activePeerIds: Set<string>): RoomState | null {
+    const room = this.rooms.get(roomId);
+    if (!room) return null;
+    let state: RoomState | null = this.toPublicState(room);
+    for (const peerId of room.peers.keys()) {
+      if (!activePeerIds.has(peerId)) {
+        state = this.leaveRoom(roomId, peerId);
+        if (!state) return null;
+      }
+    }
+    return state;
+  }
 
   getRoom(roomId: string): InternalRoom | undefined {
     return this.rooms.get(roomId);
@@ -160,7 +201,7 @@ export class RoomManager {
     }
 
     const track: Track = {
-      id: crypto.randomUUID(),
+      id: globalThis.crypto.randomUUID(),
       videoId: trackInput.videoId,
       title: trackInput.title,
       artist: trackInput.artist,
@@ -211,7 +252,7 @@ export class RoomManager {
       if (room.queue.length >= LIMITS.MAX_QUEUE_SIZE) break;
 
       room.queue.push({
-        id: crypto.randomUUID(),
+        id: globalThis.crypto.randomUUID(),
         videoId: item.videoId,
         title: item.title,
         artist: item.artist,
