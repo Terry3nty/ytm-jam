@@ -8,7 +8,8 @@ export default defineConfig({
     react(),
     tailwindcss(),
     VitePWA({
-      registerType: 'autoUpdate',
+      // prompt keeps a new worker waiting. autoUpdate reloads the page and cuts off playback.
+      registerType: 'prompt',
       includeAssets: ['icon.svg'],
       manifest: {
         name: 'YTM Jam — Synchronized Listening',

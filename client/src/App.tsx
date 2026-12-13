@@ -75,9 +75,18 @@ export function App() {
     socketRef.current = socket;
     setConnectionError(null);
 
+    let hasClock = false;
+    const applyOffset = (offset: number | null) => {
+      if (offset === null) return;
+      setClockOffsetMs((prev) => {
+        if (hasClock && Math.abs(offset - prev) > 1500) return prev;
+        return offset;
+      });
+      hasClock = true;
+    };
+
     const join = async () => {
-      const offset = await measureClockOffset(socket);
-      setClockOffsetMs(offset);
+      applyOffset(await measureClockOffset(socket));
 
       socket.emit(
         'room:join',
@@ -98,10 +107,8 @@ export function App() {
     socket.on('room:error', (err) => setConnectionError(err.message));
 
     const syncInterval = setInterval(async () => {
-      if (socket.connected) {
-        const offset = await measureClockOffset(socket, 3);
-        setClockOffsetMs(offset);
-      }
+      if (!socket.connected || document.visibilityState === 'hidden') return;
+      applyOffset(await measureClockOffset(socket, 3));
     }, 30_000);
 
     return () => {

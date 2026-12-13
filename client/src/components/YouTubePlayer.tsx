@@ -8,9 +8,32 @@ declare global {
     YT?: typeof YT;
     onYouTubeIframeAPIReady?: () => void;
   }
+
+  interface Navigator {
+    audioSession?: { type: 'auto' | 'playback' | 'transient' | 'transient-solo' | 'ambient' };
+  }
 }
 
-const DRIFT_THRESHOLD_MS = 1500;
+const DRIFT_THRESHOLD_MS = 2500;
+const IOS_DRIFT_THRESHOLD_MS = 4500;
+const COMMAND_SEEK_MS = 800;
+const DRIFT_STREAK = 4;
+const SEEK_COOLDOWN_MS = 10_000;
+
+function isIosDevice(): boolean {
+  return (
+    /iPad|iPhone|iPod/.test(navigator.userAgent) ||
+    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
+  );
+}
+
+function driftThresholdMs(): number {
+  return isIosDevice() ? IOS_DRIFT_THRESHOLD_MS : DRIFT_THRESHOLD_MS;
+}
+
+function pageIsHidden(): boolean {
+  return document.visibilityState === 'hidden';
+}
 
 type LocalPlaybackStatus = 'idle' | 'loading' | 'starting' | 'playing' | 'paused' | 'error';
 
@@ -63,13 +86,30 @@ export function YouTubePlayer({
   roomStateRef.current = roomState;
   const clockOffsetMsRef = useRef(clockOffsetMs);
   clockOffsetMsRef.current = clockOffsetMs;
+  const playbackAnchorRef = useRef<string | null>(null);
+  const driftStreakRef = useRef(0);
+  const pausedStreakRef = useRef(0);
+  const resumeAttemptsRef = useRef(0);
+  const lastSeekAtRef = useRef(0);
+  const needsGestureRef = useRef(false);
 
   const [playerReady, setPlayerReady] = useState(false);
   const [needsGesture, setNeedsGesture] = useState(false);
+  needsGestureRef.current = needsGesture;
   const [playbackStatus, setPlaybackStatus] = useState<LocalPlaybackStatus>('idle');
   const [playbackErrorCode, setPlaybackErrorCode] = useState<number | null>(null);
   const [localTimeSec, setLocalTimeSec] = useState(0);
   const [durationSec, setDurationSec] = useState(0);
+
+  useEffect(() => {
+    const session = navigator.audioSession;
+    if (!session) return;
+    const previous = session.type;
+    session.type = 'playback';
+    return () => {
+      session.type = previous;
+    };
+  }, []);
 
   useEffect(() => {
     let mounted = true;
@@ -105,6 +145,7 @@ export function YouTubePlayer({
           onStateChange: (event) => {
             if (!mounted || !window.YT) return;
             if (event.data === window.YT.PlayerState.PLAYING) {
+              resumeAttemptsRef.current = 0;
               setPlaybackStatus('playing');
               setNeedsGesture(false);
               setPlaybackErrorCode(null);
@@ -168,9 +209,11 @@ export function YouTubePlayer({
 
     const expectedMs = computeExpectedPositionMs(roomState, clockOffsetMs);
     const expectedSec = expectedMs / 1000;
+    const anchor = `${targetVideoId}:${roomState.updatedAt}:${roomState.positionMs}:${roomState.isPlaying}`;
 
     if (currentVideoIdRef.current !== targetVideoId) {
       currentVideoIdRef.current = targetVideoId;
+      playbackAnchorRef.current = anchor;
       setNeedsGesture(false);
       setPlaybackErrorCode(null);
       setPlaybackStatus(roomState.isPlaying ? 'loading' : 'paused');
@@ -182,17 +225,36 @@ export function YouTubePlayer({
       return;
     }
 
+    if (playbackAnchorRef.current === anchor) return;
+    playbackAnchorRef.current = anchor;
+    // A seek or playVideo() while hidden is what cuts Android off after a while.
+    // Pause still applies, so a host pause reaches a backgrounded phone.
+    if (pageIsHidden()) {
+      if (!roomState.isPlaying) {
+        const hiddenState = player.getPlayerState?.();
+        if (
+          hiddenState === window.YT?.PlayerState.PLAYING ||
+          hiddenState === window.YT?.PlayerState.BUFFERING
+        ) {
+          player.pauseVideo();
+        }
+      }
+      return;
+    }
+
     const actualSec = player.getCurrentTime?.() ?? 0;
     const driftMs = Math.abs(actualSec * 1000 - expectedMs);
     const ytState = player.getPlayerState?.();
-    if (
-      ytState !== window.YT?.PlayerState.BUFFERING &&
-      driftMs > DRIFT_THRESHOLD_MS
-    ) {
-      player.seekTo(expectedSec, true);
-    }
 
     if (roomState.isPlaying) {
+      if (
+        ytState !== window.YT?.PlayerState.BUFFERING &&
+        driftMs > COMMAND_SEEK_MS
+      ) {
+        lastSeekAtRef.current = Date.now();
+        driftStreakRef.current = 0;
+        player.seekTo(expectedSec, true);
+      }
       if (
         !needsGesture &&
         ytState !== window.YT?.PlayerState.PLAYING &&
@@ -201,7 +263,10 @@ export function YouTubePlayer({
         setPlaybackStatus('starting');
         player.playVideo();
       }
-    } else if (ytState === window.YT?.PlayerState.PLAYING) {
+    } else if (
+      ytState === window.YT?.PlayerState.PLAYING ||
+      ytState === window.YT?.PlayerState.BUFFERING
+    ) {
       player.pauseVideo();
     }
   }, [roomState, clockOffsetMs, playerReady, needsGesture]);
@@ -209,57 +274,68 @@ export function YouTubePlayer({
   useEffect(() => {
     if (!playerReady) return;
 
-    const handleVisibilityChange = () => {
+    let resumeTimer = 0;
+    const alignAfterReturn = () => {
+      if (pageIsHidden()) return;
       const state = roomStateRef.current;
       const player = playerRef.current;
-      if (
-        document.visibilityState !== 'visible' ||
-        !player ||
-        !state.videoId ||
-        !state.isPlaying
-      ) {
+      if (!player || !state.videoId) return;
+      if (!state.isPlaying) {
+        const pausedState = player.getPlayerState?.();
+        if (
+          pausedState === window.YT?.PlayerState.PLAYING ||
+          pausedState === window.YT?.PlayerState.BUFFERING
+        ) {
+          player.pauseVideo();
+        }
         return;
       }
 
-      const expectedSec = computeExpectedPositionMs(state, clockOffsetMs) / 1000;
-      player.seekTo(expectedSec, true);
-      player.playVideo();
-      setPlaybackStatus('starting');
+      const expectedMs = computeExpectedPositionMs(state, clockOffsetMsRef.current);
+      const actualSec = player.getCurrentTime?.() ?? 0;
+      const driftMs = Math.abs(actualSec * 1000 - expectedMs);
+      const ytState = player.getPlayerState?.();
+      const alreadyPlaying = ytState === window.YT?.PlayerState.PLAYING;
+      const buffering = ytState === window.YT?.PlayerState.BUFFERING;
+
+      if (!buffering && driftMs > driftThresholdMs()) {
+        lastSeekAtRef.current = Date.now();
+        driftStreakRef.current = 0;
+        player.seekTo(expectedMs / 1000, true);
+      }
+      if (!alreadyPlaying && !buffering) {
+        player.playVideo();
+        setNeedsGesture(false);
+        setPlaybackStatus('starting');
+        setPlaybackErrorCode(null);
+      }
     };
 
-    document.addEventListener('visibilitychange', handleVisibilityChange);
-    return () => document.removeEventListener('visibilitychange', handleVisibilityChange);
-  }, [playerReady, clockOffsetMs]);
-
-  useEffect(() => {
-    const mediaSession = navigator.mediaSession;
-    const isIOS =
-      /iPad|iPhone|iPod/.test(navigator.userAgent) ||
-      (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
-    if (!playerReady || !mediaSession || !isIOS) return;
-
-    const resumeFromSharedPosition = () => {
-      const state = roomStateRef.current;
-      const player = playerRef.current;
-      if (!player || !state.videoId || !state.isPlaying) return;
-
-      const expectedSec =
-        computeExpectedPositionMs(state, clockOffsetMsRef.current) / 1000;
-      player.seekTo(expectedSec, true);
-      player.playVideo();
-      setNeedsGesture(false);
-      setPlaybackStatus('starting');
-      setPlaybackErrorCode(null);
+    const scheduleAlign = () => {
+      if (pageIsHidden()) return;
+      window.clearTimeout(resumeTimer);
+      resumeTimer = window.setTimeout(alignAfterReturn, 400);
     };
 
-    mediaSession.setActionHandler('play', resumeFromSharedPosition);
-    return () => mediaSession.setActionHandler('play', null);
+    document.addEventListener('visibilitychange', scheduleAlign);
+    window.addEventListener('pageshow', scheduleAlign);
+    return () => {
+      window.clearTimeout(resumeTimer);
+      document.removeEventListener('visibilitychange', scheduleAlign);
+      window.removeEventListener('pageshow', scheduleAlign);
+    };
   }, [playerReady]);
 
   // Periodic drift check & progress bar update
   useEffect(() => {
     if (!playerReady) return;
     const interval = setInterval(() => {
+      if (pageIsHidden()) {
+        driftStreakRef.current = 0;
+        pausedStreakRef.current = 0;
+        return;
+      }
+
       const player = playerRef.current;
       if (!player || !roomStateRef.current.videoId) return;
 
@@ -269,25 +345,61 @@ export function YouTubePlayer({
       if (dur > 0) setDurationSec(dur);
 
       const ytState = player.getPlayerState?.();
-      if (
-        roomStateRef.current.isPlaying &&
-        ytState === window.YT?.PlayerState.PLAYING
-      ) {
-        const expectedMs = computeExpectedPositionMs(roomStateRef.current, clockOffsetMs);
-        const driftMs = Math.abs(currentSec * 1000 - expectedMs);
-        if (driftMs > DRIFT_THRESHOLD_MS) {
+      const roomPlaying = roomStateRef.current.isPlaying;
+      const locallyPlaying = ytState === window.YT?.PlayerState.PLAYING;
+      const locallyPaused =
+        ytState === window.YT?.PlayerState.PAUSED ||
+        ytState === window.YT?.PlayerState.CUED ||
+        ytState === window.YT?.PlayerState.UNSTARTED;
+
+      if (roomPlaying && locallyPaused && !needsGestureRef.current) {
+        pausedStreakRef.current += 1;
+        if (pausedStreakRef.current >= DRIFT_STREAK) {
+          pausedStreakRef.current = 0;
+          resumeAttemptsRef.current += 1;
+          if (resumeAttemptsRef.current >= 3) {
+            resumeAttemptsRef.current = 0;
+            setNeedsGesture(true);
+            setPlaybackStatus('starting');
+          } else {
+            player.playVideo();
+          }
+        }
+      } else {
+        pausedStreakRef.current = 0;
+      }
+
+      if (!roomPlaying || !locallyPlaying || Date.now() - lastSeekAtRef.current < SEEK_COOLDOWN_MS) {
+        driftStreakRef.current = 0;
+        return;
+      }
+
+      const expectedMs = computeExpectedPositionMs(
+        roomStateRef.current,
+        clockOffsetMsRef.current
+      );
+      const driftMs = Math.abs(currentSec * 1000 - expectedMs);
+      if (driftMs > driftThresholdMs()) {
+        driftStreakRef.current += 1;
+        if (driftStreakRef.current >= DRIFT_STREAK) {
+          driftStreakRef.current = 0;
+          lastSeekAtRef.current = Date.now();
           player.seekTo(expectedMs / 1000, true);
         }
+      } else {
+        driftStreakRef.current = 0;
       }
     }, 500);
 
     return () => clearInterval(interval);
-  }, [playerReady, clockOffsetMs]);
+  }, [playerReady]);
 
   const handleUnlockAudio = () => {
     const player = playerRef.current;
     if (!player || !roomState.videoId) return;
     const expectedSec = computeExpectedPositionMs(roomState, clockOffsetMs) / 1000;
+    lastSeekAtRef.current = Date.now();
+    driftStreakRef.current = 0;
     player.seekTo(expectedSec, true);
     player.playVideo();
     setNeedsGesture(false);
@@ -295,10 +407,15 @@ export function YouTubePlayer({
     setPlaybackErrorCode(null);
   };
 
-  const needsLocalPlaybackGesture = Boolean(
-    needsGesture && roomState.videoId && roomState.isPlaying
+  const localNeedsResume = Boolean(
+    roomState.videoId &&
+      roomState.isPlaying &&
+      (needsGesture ||
+        playbackStatus === 'paused' ||
+        playbackStatus === 'error' ||
+        playbackStatus === 'idle')
   );
-  const localPlaybackMessage = needsLocalPlaybackGesture
+  const localPlaybackMessage = needsGesture && roomState.isPlaying
     ? 'Playback is blocked on this device. Tap Play to start at the shared position.'
     : playbackErrorCode !== null
       ? `YouTube could not play this video here (error ${playbackErrorCode}).`
@@ -309,11 +426,11 @@ export function YouTubePlayer({
           : playbackStatus === 'playing'
             ? 'Playing here and synced to the room.'
             : playbackStatus === 'paused' && roomState.isPlaying
-              ? 'Paused on this device. Use the lock-screen Play button to resync.'
+              ? 'Paused on this phone. Tap Play to continue at the shared position.'
             : roomState.isPlaying
               ? 'Waiting for playback on this device...'
               : 'Paused';
-  const localPlaybackMessageClass = needsLocalPlaybackGesture
+  const localPlaybackMessageClass = needsGesture && roomState.isPlaying
     ? 'text-amber-300'
     : playbackErrorCode !== null
       ? 'text-rose-300'
@@ -397,12 +514,9 @@ export function YouTubePlayer({
             </button>
 
             <button
-              disabled={
-                !roomState.videoId ||
-                (!canControl && !needsLocalPlaybackGesture)
-              }
+              disabled={!roomState.videoId || (!canControl && !localNeedsResume)}
               onClick={() => {
-                if (needsLocalPlaybackGesture) {
+                if (localNeedsResume) {
                   handleUnlockAudio();
                   return;
                 }
@@ -417,21 +531,21 @@ export function YouTubePlayer({
               }}
               className="flex h-10 w-10 items-center justify-center rounded-full bg-rose-600 text-white hover:bg-rose-500 disabled:opacity-40 disabled:cursor-not-allowed transition"
               aria-label={
-                needsLocalPlaybackGesture
+                localNeedsResume
                   ? 'Play at the shared position on this device'
                   : roomState.isPlaying
                     ? 'Pause'
                     : 'Play'
               }
               title={
-                needsLocalPlaybackGesture
+                localNeedsResume
                   ? 'Play at the shared position on this device'
                   : roomState.isPlaying
                     ? 'Pause'
                     : 'Play'
               }
             >
-              {roomState.isPlaying && !needsLocalPlaybackGesture ? (
+              {roomState.isPlaying && !localNeedsResume ? (
                 <Pause className="h-4 w-4 fill-current" />
               ) : (
                 <Play className="h-4 w-4 fill-current ml-0.5" />
