@@ -15,8 +15,8 @@ declare global {
 }
 
 const DRIFT_THRESHOLD_MS = 2500;
-const IOS_DRIFT_THRESHOLD_MS = 4500;
-const COMMAND_SEEK_MS = 800;
+const HOST_SEEK_MS = 3000;
+const IOS_CATCHUP_MS = 15_000;
 const DRIFT_STREAK = 4;
 const SEEK_COOLDOWN_MS = 10_000;
 
@@ -28,7 +28,7 @@ function isIosDevice(): boolean {
 }
 
 function driftThresholdMs(): number {
-  return isIosDevice() ? IOS_DRIFT_THRESHOLD_MS : DRIFT_THRESHOLD_MS;
+  return isIosDevice() ? IOS_CATCHUP_MS : DRIFT_THRESHOLD_MS;
 }
 
 function pageIsHidden(): boolean {
@@ -87,9 +87,16 @@ export function YouTubePlayer({
   const clockOffsetMsRef = useRef(clockOffsetMs);
   clockOffsetMsRef.current = clockOffsetMs;
   const playbackAnchorRef = useRef<string | null>(null);
+  const appliedTimelineRef = useRef<{
+    positionMs: number;
+    updatedAt: number;
+    isPlaying: boolean;
+  } | null>(null);
+  const wasHiddenRef = useRef(false);
   const driftStreakRef = useRef(0);
   const pausedStreakRef = useRef(0);
   const resumeAttemptsRef = useRef(0);
+  const pauseCheckRef = useRef(0);
   const lastSeekAtRef = useRef(0);
   const needsGestureRef = useRef(false);
 
@@ -146,6 +153,7 @@ export function YouTubePlayer({
             if (!mounted || !window.YT) return;
             if (event.data === window.YT.PlayerState.PLAYING) {
               resumeAttemptsRef.current = 0;
+              pauseCheckRef.current += 1;
               setPlaybackStatus('playing');
               setNeedsGesture(false);
               setPlaybackErrorCode(null);
@@ -154,7 +162,18 @@ export function YouTubePlayer({
             } else if (event.data === window.YT.PlayerState.BUFFERING) {
               setPlaybackStatus('loading');
             } else if (event.data === window.YT.PlayerState.PAUSED) {
-              setPlaybackStatus('paused');
+              if (!isIosDevice()) {
+                setPlaybackStatus('paused');
+              } else {
+                const token = pauseCheckRef.current + 1;
+                pauseCheckRef.current = token;
+                window.setTimeout(() => {
+                  if (!mounted || pauseCheckRef.current !== token) return;
+                  if (playerRef.current?.getPlayerState?.() === window.YT?.PlayerState.PAUSED) {
+                    setPlaybackStatus('paused');
+                  }
+                }, 1500);
+              }
             } else if (event.data === window.YT.PlayerState.CUED) {
               setPlaybackStatus('paused');
             } else if (event.data === window.YT.PlayerState.UNSTARTED) {
@@ -214,6 +233,11 @@ export function YouTubePlayer({
     if (currentVideoIdRef.current !== targetVideoId) {
       currentVideoIdRef.current = targetVideoId;
       playbackAnchorRef.current = anchor;
+      appliedTimelineRef.current = {
+        positionMs: roomState.positionMs,
+        updatedAt: roomState.updatedAt,
+        isPlaying: roomState.isPlaying,
+      };
       setNeedsGesture(false);
       setPlaybackErrorCode(null);
       setPlaybackStatus(roomState.isPlaying ? 'loading' : 'paused');
@@ -231,6 +255,11 @@ export function YouTubePlayer({
     // Pause still applies, so a host pause reaches a backgrounded phone.
     if (pageIsHidden()) {
       if (!roomState.isPlaying) {
+        appliedTimelineRef.current = {
+          positionMs: roomState.positionMs,
+          updatedAt: roomState.updatedAt,
+          isPlaying: false,
+        };
         const hiddenState = player.getPlayerState?.();
         if (
           hiddenState === window.YT?.PlayerState.PLAYING ||
@@ -242,32 +271,51 @@ export function YouTubePlayer({
       return;
     }
 
-    const actualSec = player.getCurrentTime?.() ?? 0;
-    const driftMs = Math.abs(actualSec * 1000 - expectedMs);
     const ytState = player.getPlayerState?.();
+    const applied = appliedTimelineRef.current;
+    const projectedMs = applied
+      ? applied.isPlaying
+        ? applied.positionMs + (roomState.updatedAt - applied.updatedAt)
+        : applied.positionMs
+      : roomState.positionMs;
+    const hostSeeked = Math.abs(roomState.positionMs - projectedMs) > HOST_SEEK_MS;
+    const wasPlaying = applied?.isPlaying ?? false;
 
     if (roomState.isPlaying) {
-      if (
-        ytState !== window.YT?.PlayerState.BUFFERING &&
-        driftMs > COMMAND_SEEK_MS
-      ) {
+      if (hostSeeked && ytState !== window.YT?.PlayerState.BUFFERING) {
         lastSeekAtRef.current = Date.now();
         driftStreakRef.current = 0;
         player.seekTo(expectedSec, true);
+        appliedTimelineRef.current = {
+          positionMs: roomState.positionMs,
+          updatedAt: roomState.updatedAt,
+          isPlaying: true,
+        };
+      } else if (applied) {
+        appliedTimelineRef.current = { ...applied, isPlaying: true };
       }
+      const roomJustStarted = !wasPlaying;
       if (
         !needsGesture &&
         ytState !== window.YT?.PlayerState.PLAYING &&
-        ytState !== window.YT?.PlayerState.BUFFERING
+        ytState !== window.YT?.PlayerState.BUFFERING &&
+        (!isIosDevice() || roomJustStarted || hostSeeked)
       ) {
         setPlaybackStatus('starting');
         player.playVideo();
       }
-    } else if (
-      ytState === window.YT?.PlayerState.PLAYING ||
-      ytState === window.YT?.PlayerState.BUFFERING
-    ) {
-      player.pauseVideo();
+    } else {
+      appliedTimelineRef.current = {
+        positionMs: roomState.positionMs,
+        updatedAt: roomState.updatedAt,
+        isPlaying: false,
+      };
+      if (
+        ytState === window.YT?.PlayerState.PLAYING ||
+        ytState === window.YT?.PlayerState.BUFFERING
+      ) {
+        player.pauseVideo();
+      }
     }
   }, [roomState, clockOffsetMs, playerReady, needsGesture]);
 
@@ -311,18 +359,24 @@ export function YouTubePlayer({
       }
     };
 
-    const scheduleAlign = () => {
-      if (pageIsHidden()) return;
+    const onVisibility = () => {
+      if (pageIsHidden()) {
+        wasHiddenRef.current = true;
+        window.clearTimeout(resumeTimer);
+        return;
+      }
+      if (!wasHiddenRef.current) return;
+      wasHiddenRef.current = false;
       window.clearTimeout(resumeTimer);
       resumeTimer = window.setTimeout(alignAfterReturn, 400);
     };
 
-    document.addEventListener('visibilitychange', scheduleAlign);
-    window.addEventListener('pageshow', scheduleAlign);
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('pageshow', onVisibility);
     return () => {
       window.clearTimeout(resumeTimer);
-      document.removeEventListener('visibilitychange', scheduleAlign);
-      window.removeEventListener('pageshow', scheduleAlign);
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('pageshow', onVisibility);
     };
   }, [playerReady]);
 
@@ -337,7 +391,16 @@ export function YouTubePlayer({
       }
 
       const player = playerRef.current;
-      if (!player || !roomStateRef.current.videoId) return;
+      const room = roomStateRef.current;
+      if (!player || !room.videoId) return;
+
+      if (isIosDevice()) {
+        const sec = room.isPlaying
+          ? computeExpectedPositionMs(room, clockOffsetMsRef.current) / 1000
+          : room.positionMs / 1000;
+        setLocalTimeSec(sec);
+        return;
+      }
 
       const currentSec = player.getCurrentTime?.() ?? 0;
       const dur = player.getDuration?.() ?? 0;
