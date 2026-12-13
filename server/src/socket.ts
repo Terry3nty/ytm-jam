@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type { Server, Socket } from 'socket.io';
 import { z } from 'zod';
 import {
@@ -61,6 +62,12 @@ const pingSchema = z.object({
   clientSentAt: z.number().finite(),
 });
 
+const chatSchema = z.object({
+  text: z.string().min(1).max(LIMITS.MAX_CHAT_MESSAGE_LENGTH),
+});
+
+const chatCounts = new Map<string, number>();
+
 export function registerSocketHandlers(io: TypedIO, rooms: RoomManager): void {
   const socketLimiter = new SlidingWindowLimiter();
   const ipLimiter = new SlidingWindowLimiter();
@@ -110,6 +117,8 @@ export function registerSocketHandlers(io: TypedIO, rooms: RoomManager): void {
         const prevState = rooms.leaveRoom(currentRoomId, socket.id);
         if (prevState) {
           io.to(currentRoomId).emit('room:state', prevState);
+        } else {
+          chatCounts.delete(currentRoomId);
         }
       }
 
@@ -362,12 +371,52 @@ export function registerSocketHandlers(io: TypedIO, rooms: RoomManager): void {
       }
     });
 
+    socket.on('chat:send', (payload, ack) => {
+      if (!currentRoomId) {
+        ack?.({ ok: false, error: 'Join the room first.' });
+        return;
+      }
+      if (!socketLimiter.allow(`chat:${socket.id}`, LIMITS.CHAT_EVENTS_PER_WINDOW, LIMITS.CHAT_WINDOW_MS)) {
+        ack?.({ ok: false, error: 'Slow down a little before sending more chat.' });
+        return;
+      }
+      const parsed = chatSchema.safeParse(payload);
+      if (!parsed.success) {
+        ack?.({ ok: false, error: 'Invalid chat message.' });
+        return;
+      }
+      const text = sanitizeText(parsed.data.text, LIMITS.MAX_CHAT_MESSAGE_LENGTH);
+      if (!text) {
+        ack?.({ ok: false, error: 'Message is empty.' });
+        return;
+      }
+      const room = rooms.getRoom(currentRoomId);
+      const name = room?.peers.get(socket.id)?.name ?? 'Guest';
+      io.to(currentRoomId).emit('chat:message', {
+        id: randomUUID(),
+        name,
+        text,
+        sentAt: Date.now(),
+      });
+      const count = (chatCounts.get(currentRoomId) ?? 0) + 1;
+      if (count >= LIMITS.MAX_CHAT_MESSAGES) {
+        chatCounts.set(currentRoomId, 0);
+        io.to(currentRoomId).emit('chat:clear');
+      } else {
+        chatCounts.set(currentRoomId, count);
+      }
+      ack?.({ ok: true });
+    });
+
     socket.on('disconnect', () => {
       socketLimiter.cleanup(`ev:${socket.id}`);
+      socketLimiter.cleanup(`chat:${socket.id}`);
       if (currentRoomId) {
         const nextState = rooms.leaveRoom(currentRoomId, socket.id);
         if (nextState) {
           io.to(currentRoomId).emit('room:state', nextState);
+        } else {
+          chatCounts.delete(currentRoomId);
         }
       }
     });

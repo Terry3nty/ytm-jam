@@ -12,6 +12,7 @@ import { isAllowedOrigin } from './origin.js';
 interface SocketAttachment {
   socketId: string;
   eventTimes: number[];
+  chatTimes?: number[];
 }
 
 interface ClientMessage {
@@ -52,6 +53,7 @@ export class RoomDurableObject {
   private readonly rooms = new RoomManager();
   private readonly roomId: string;
   private loaded = false;
+  private chatCount = 0;
 
   constructor(state: DurableObjectState, env: Env) {
     this.state = state;
@@ -114,13 +116,25 @@ export class RoomDurableObject {
     }
 
     const now = Date.now();
-    attachment.eventTimes = attachment.eventTimes.filter((time) => time > now - LIMITS.SOCKET_WINDOW_MS);
-    if (attachment.eventTimes.length >= LIMITS.SOCKET_EVENTS_PER_WINDOW) {
-      socket.serializeAttachment(attachment);
-      this.sendAck(socket, message.id, { ok: false, error: 'Rate limit exceeded.' });
-      return;
+    if (message.event === 'chat:send') {
+      const chatTimes = (attachment.chatTimes ?? []).filter((time) => time > now - LIMITS.CHAT_WINDOW_MS);
+      if (chatTimes.length >= LIMITS.CHAT_EVENTS_PER_WINDOW) {
+        attachment.chatTimes = chatTimes;
+        socket.serializeAttachment(attachment);
+        this.sendAck(socket, message.id, { ok: false, error: 'Slow down a little before sending more chat.' });
+        return;
+      }
+      chatTimes.push(now);
+      attachment.chatTimes = chatTimes;
+    } else {
+      attachment.eventTimes = attachment.eventTimes.filter((time) => time > now - LIMITS.SOCKET_WINDOW_MS);
+      if (attachment.eventTimes.length >= LIMITS.SOCKET_EVENTS_PER_WINDOW) {
+        socket.serializeAttachment(attachment);
+        this.sendAck(socket, message.id, { ok: false, error: 'Rate limit exceeded.' });
+        return;
+      }
+      attachment.eventTimes.push(now);
     }
-    attachment.eventTimes.push(now);
     socket.serializeAttachment(attachment);
 
     await this.handleMessage(socket, attachment, message);
@@ -131,6 +145,7 @@ export class RoomDurableObject {
     const attachment = socket.deserializeAttachment() as SocketAttachment | null;
     if (!attachment) return;
     const state = this.rooms.leaveRoom(this.roomId, attachment.socketId);
+    if (!state) this.chatCount = 0;
     await this.persistRoom();
     if (state) this.broadcast('room:state', state);
   }
@@ -217,6 +232,32 @@ export class RoomDurableObject {
           result = { ok: true, state, selfId: attachment.socketId };
         } else {
           result = { ok: false, error: joined.error };
+        }
+      }
+    } else if (event === 'chat:send') {
+      const room = this.rooms.getRoom(this.roomId);
+      const peer = room?.peers.get(attachment.socketId);
+      if (!peer) {
+        result = { ok: false, error: 'Join the room first.' };
+      } else if (!isRecord(payload) || typeof payload.text !== 'string') {
+        result = { ok: false, error: 'Invalid chat message.' };
+      } else {
+        const text = sanitizeText(payload.text, LIMITS.MAX_CHAT_MESSAGE_LENGTH);
+        if (!text) {
+          result = { ok: false, error: 'Message is empty.' };
+        } else {
+          this.broadcast('chat:message', {
+            id: crypto.randomUUID(),
+            name: peer.name,
+            text,
+            sentAt: Date.now(),
+          });
+          this.chatCount += 1;
+          if (this.chatCount >= LIMITS.MAX_CHAT_MESSAGES) {
+            this.chatCount = 0;
+            this.broadcast('chat:clear', {});
+          }
+          result = { ok: true };
         }
       }
     } else if (event === 'clock:ping') {

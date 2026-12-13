@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, Check, Copy, Crown, LogOut, Music2, Radio, Shield, Users } from 'lucide-react';
-import { isValidRoomId, type RoomState } from '@ytm-jam/shared';
+import { isValidRoomId, type ChatMessage, type RoomState } from '@ytm-jam/shared';
 import { createJamSocket, type JamSocket } from './lib/socket';
 import { measureClockOffset } from './lib/clockSync';
 import { apiUrl } from './lib/api';
+import { RoomChat } from './components/RoomChat';
 import { YouTubePlayer } from './components/YouTubePlayer';
 import { QueuePanel } from './components/QueuePanel';
 import { MusicPicker } from './components/MusicPicker';
@@ -39,6 +40,7 @@ export function App() {
   const [roomState, setRoomState] = useState<RoomState | null>(null);
   const [clockOffsetMs, setClockOffsetMs] = useState(0);
   const [connectionError, setConnectionError] = useState<string | null>(null);
+  const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
 
   useEffect(() => {
     fetch(apiUrl('/api/auth/status'), { credentials: 'include' })
@@ -68,6 +70,7 @@ export function App() {
       socketRef.current = null;
       setRoomState(null);
       setSelfId(null);
+      setChatMessages([]);
       return;
     }
 
@@ -102,9 +105,14 @@ export function App() {
       );
     };
 
+    setChatMessages([]);
     socket.on('connect', join);
     socket.on('room:state', (nextState) => setRoomState(nextState));
     socket.on('room:error', (err) => setConnectionError(err.message));
+    socket.on('chat:message', (message) => {
+      setChatMessages((current) => [...current, message]);
+    });
+    socket.on('chat:clear', () => setChatMessages([]));
 
     const syncInterval = setInterval(async () => {
       if (!socket.connected || document.visibilityState === 'hidden') return;
@@ -146,6 +154,10 @@ export function App() {
 
   const handleEnded = useCallback((videoId: string) => {
     socketRef.current?.emit('playback:ended', { videoId });
+  }, []);
+
+  const handleSendChat = useCallback((text: string) => {
+    socketRef.current?.emit('chat:send', { text });
   }, []);
 
   const handleAddTrack = useCallback(
@@ -390,6 +402,8 @@ export function App() {
               onNext={handleNext}
               onEnded={handleEnded}
             />
+
+            <RoomChat messages={chatMessages} onSend={handleSendChat} />
 
             <MusicPicker
               roomId={roomId}

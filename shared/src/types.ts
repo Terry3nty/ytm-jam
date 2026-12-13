@@ -48,6 +48,13 @@ export interface TrackEndedPayload {
   videoId: string;
 }
 
+export interface ChatMessage {
+  id: string;
+  name: string;
+  text: string;
+  sentAt: number;
+}
+
 export interface ClockPingPayload {
   clientSentAt: number;
 }
@@ -108,9 +115,15 @@ export interface ClientToServerEvents {
     payload: ClockPingPayload,
     ack: (pong: ClockPongPayload) => void
   ) => void;
+  'chat:send': (
+    payload: { text: string },
+    ack?: (res: ActionResult) => void
+  ) => void;
 }
 
 export interface ServerToClientEvents {
   'room:state': (state: RoomState) => void;
   'room:error': (payload: { message: string }) => void;
+  'chat:message': (message: ChatMessage) => void;
+  'chat:clear': () => void;
 }

@@ -1,14 +1,11 @@
-import type {
-  ClientToServerEvents,
-  RoomState,
-  ServerToClientEvents,
-} from '@ytm-jam/shared';
+import type { ChatMessage, ClientToServerEvents, RoomState } from '@ytm-jam/shared';
 import { API_BASE_URL } from './api';
 
 type Listener =
   | (() => void)
   | ((state: RoomState) => void)
-  | ((payload: { message: string }) => void);
+  | ((payload: { message: string }) => void)
+  | ((message: ChatMessage) => void);
 type PendingAck = (value: unknown) => void;
 
 export class JamSocket {
@@ -30,6 +27,8 @@ export class JamSocket {
   on(event: 'connect' | 'disconnect', listener: () => void): this;
   on(event: 'room:state', listener: (state: RoomState) => void): this;
   on(event: 'room:error', listener: (payload: { message: string }) => void): this;
+  on(event: 'chat:message', listener: (message: ChatMessage) => void): this;
+  on(event: 'chat:clear', listener: () => void): this;
   on(event: string, listener: Listener): this {
     let eventListeners = this.listeners.get(event);
     if (!eventListeners) {
@@ -178,6 +177,8 @@ export class JamSocket {
         (listener as (payload: { message: string }) => void)(
           args[0] as { message: string }
         );
+      } else if (event === 'chat:message') {
+        (listener as (message: ChatMessage) => void)(args[0] as ChatMessage);
       } else {
         (listener as () => void)();
       }
