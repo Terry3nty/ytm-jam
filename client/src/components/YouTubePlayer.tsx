@@ -10,7 +10,7 @@ declare global {
   }
 }
 
-const DRIFT_THRESHOLD_MS = 380;
+const DRIFT_THRESHOLD_MS = 1500;
 
 type LocalPlaybackStatus = 'idle' | 'loading' | 'starting' | 'playing' | 'paused' | 'error';
 
@@ -233,7 +233,10 @@ export function YouTubePlayer({
 
   useEffect(() => {
     const mediaSession = navigator.mediaSession;
-    if (!playerReady || !mediaSession) return;
+    const isIOS =
+      /iPad|iPhone|iPod/.test(navigator.userAgent) ||
+      (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+    if (!playerReady || !mediaSession || !isIOS) return;
 
     const resumeFromSharedPosition = () => {
       const state = roomStateRef.current;
@@ -252,17 +255,6 @@ export function YouTubePlayer({
     mediaSession.setActionHandler('play', resumeFromSharedPosition);
     return () => mediaSession.setActionHandler('play', null);
   }, [playerReady]);
-
-  useEffect(() => {
-    const mediaSession = navigator.mediaSession;
-    if (!mediaSession) return;
-
-    mediaSession.playbackState = !roomState.videoId
-      ? 'none'
-      : playbackStatus === 'playing'
-        ? 'playing'
-        : 'paused';
-  }, [playbackStatus, roomState.videoId]);
 
   // Periodic drift check & progress bar update
   useEffect(() => {
